@@ -5,6 +5,7 @@ pub struct Config {
     pub password: str,
     pub portal: str,
     pub probe: str,
+    pub auto: bool,
 }
 
 pub struct Flags {
@@ -17,7 +18,7 @@ fn out(s: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(s) ?? ()
 }
 
-fn config_path() -> str needs { std.sys.Env } {
+pub fn config_path() -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "."
     "${home}/.config/wifey/config.txt"
 }
@@ -32,26 +33,27 @@ fn find_char(s: str, ch: u8, from: u64) -> u64 {
     std.u64.MAX
 }
 
-fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
+pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
     let path = config_path()
     let text = std.sys.Fs.read_text(path) ?? ""
-    let cfg = Config { username: "", password: "", portal: "", probe: "" }
+    let cfg = Config { username: "", password: "", portal: "", probe: "", auto: false }
     for line in text.lines() {
         let l = line.trim()
         let eq = find_char(l, '=', 0)
         if eq == std.u64.MAX { continue }
         let key = l[0..eq].trim()
         let val = l[eq + 1..].trim()
-        if key == "username" { cfg.username = val.clone() } else if key == "password" { cfg.password = val.clone() } else if key == "portal" { cfg.portal = val.clone() } else if key == "probe" { cfg.probe = val.clone() }
+        if key == "username" { cfg.username = val.clone() } else if key == "password" { cfg.password = val.clone() } else if key == "portal" { cfg.portal = val.clone() } else if key == "probe" { cfg.probe = val.clone() } else if key == "auto" { cfg.auto = val == "1" || val == "on" || val == "true" }
     }
     cfg
 }
 
-fn save_config(cfg: Config) needs { std.sys.Fs, std.sys.Env } {
+pub fn save_config(cfg: Config) needs { std.sys.Fs, std.sys.Env } {
     let path = config_path()
     let dir = std.path.parent(path) ?? "."
     std.sys.Fs.make_dir_all(dir) ?? ()
-    let text = "username=${cfg.username}\npassword=${cfg.password}\nportal=${cfg.portal}\nprobe=${cfg.probe}\n"
+    let auto_text = if cfg.auto { "1" } else { "0" }
+    let text = "username=${cfg.username}\npassword=${cfg.password}\nportal=${cfg.portal}\nprobe=${cfg.probe}\nauto=${auto_text}\n"
     std.sys.write_text(path, text) ?? ()
 }
 
@@ -172,7 +174,7 @@ fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, http.Client, 
         }
         if flag(flags, "no-save") != "1" {
             let saved_portal = if result.portal_url.len() > 0 { result.portal_url.clone() } else { portal.clone() }
-            save_config(Config { username: user, password: pass, portal: saved_portal, probe: probe.clone() })
+            save_config(Config { username: user, password: pass, portal: saved_portal, probe: probe.clone(), auto: stored.auto })
         }
         out("${result.message}\n")
         if result.portal_url.len() > 0 { out("Portal: ${result.portal_url}\n") }
@@ -217,13 +219,14 @@ fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, http.Client, 
             out("password: ${shown_pass}\n")
             out("portal: ${stored.portal}\n")
             out("probe: ${stored.probe}\n")
+            out("auto-login: ${if stored.auto { "on" } else { "off" }}\n")
             return 0
         }
         let next_user = pick(flag(flags, "user"), Option.None, stored.username)
         let next_pass = pick(flag(flags, "password"), Option.None, stored.password)
         let next_portal = pick(flag(flags, "portal"), Option.None, stored.portal)
         let next_probe = pick(flag(flags, "probe"), Option.None, stored.probe)
-        save_config(Config { username: next_user, password: next_pass, portal: next_portal, probe: next_probe })
+        save_config(Config { username: next_user, password: next_pass, portal: next_portal, probe: next_probe, auto: stored.auto })
         out("Saved to ${config_path()}\n")
         return 0
     }

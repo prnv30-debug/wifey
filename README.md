@@ -3,8 +3,9 @@
 Automatic login for the IIIT Kottayam Wi-Fi captive portal, written in
 [Blood](https://github.com/anomalyco/blood).
 
-The engine and the `wifey` command-line app live in `blood/`. A small local
-mock portal in `packages/mock-portal` (Bun) is used for tests and demos.
+The engine, the `wifey` command-line app, and a small native desktop app live
+in `blood/`. A small local mock portal in `packages/mock-portal` (Bun) is used
+for tests and demos.
 
 ## How it works
 
@@ -41,6 +42,7 @@ network.
 cd blood
 blood test
 blood build wifey.main -o ./dist/wifey
+blood build wifey.gui.main -o ./dist/wifey-gui
 ```
 
 Blood is early pre-alpha: APIs and syntax change between releases. This
@@ -60,6 +62,25 @@ Flags: `--user`, `--password`, `--portal <URL>`, `--probe <URL>`,
 `--no-save`, `--interval <seconds>`, `--config` is fixed to
 `~/.config/wifey/config.txt`. Environment variables `WIFEY_USERNAME` and
 `WIFEY_PASSWORD` are also read.
+
+## Desktop app
+
+```sh
+./blood/dist/wifey-gui
+```
+
+The window has Username and Password fields, **Connect**, **Log out**, a status
+line, and an **Auto-login** switch. It uses the same portal engine and the same
+config file as the CLI.
+
+- **Connect** logs in with the given details and saves them on success.
+- **Log out** ends the portal session.
+- **Auto-login** saves the switch state in the config file. While it is on, the
+  app checks the network every minute and logs in again when the portal comes
+  back.
+- A blank Password field uses the saved password. The saved password is not
+  shown on screen. Blood has no masked text field yet, so a password you type
+  is visible in the field until Connect clears it.
 
 ## Try it without campus Wi-Fi
 
@@ -85,7 +106,8 @@ Then, in another terminal:
 ```
 blood/                  Blood package (engine, CLI, tests)
   portal.blood          HTTP, portal discovery, HTML form parsing, login/logout
-  main.blood            CLI entry
+  main.blood            CLI entry and config file helpers
+  gui.blood             native desktop app entry (uses pkg/ui)
   portal_tests.blood    unit tests
   package.blood         deps (http, tls), entry
 packages/mock-portal/   local fake captive portal (Bun) for demos

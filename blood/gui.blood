@@ -1,0 +1,252 @@
+namespace wifey.gui
+
+const AUTO_INTERVAL_MS: i64 = 60000
+
+@derive(Eq) pub enum Msg {
+    UserChanged(str)
+    PassChanged(str)
+    Connect
+    Logout
+    ToggleAuto
+    Init
+    AutoTick
+}
+
+pub struct State {
+    username: str = ""
+    password: str = ""
+    saved_password: str = ""
+    portal: str = ""
+    probe: str = ""
+    auto: bool = false
+    status: str = ""
+    detail: str = ""
+    tick_scheduled: bool = false
+}
+
+fn effective_password(s: State) -> str {
+    if s.password.len() > 0 { s.password.clone() } else { s.saved_password.clone() }
+}
+
+fn save_state(s: State) needs { std.sys.Fs, std.sys.Env } {
+    wifey.save_config(wifey.Config {
+        username: s.username.clone()
+        password: effective_password(s)
+        portal: s.portal.clone()
+        probe: s.probe.clone()
+        auto: s.auto
+    })
+}
+
+fn initial_status(portal: str, probe: str) -> (str, str) needs { http.Client } {
+    if wifey.portal.check_online(probe) { return ("Online.", "") }
+    let d = wifey.portal.discover(portal, probe)
+    if d.online {
+        ("Online.", "")
+    } else if d.found {
+        ("Captive portal found.", "Portal: ${d.portal_url}")
+    } else {
+        ("Offline. No portal was found.", "")
+    }
+}
+
+fn auto_check(mut s: State) needs { http.Client, std.sys.Fs, std.sys.Env } {
+    if wifey.portal.check_online(s.probe) {
+        s.status = "Online."
+        s.detail = ""
+        return
+    }
+    let pass = effective_password(s)
+    if s.username.len() == 0 || pass.len() == 0 {
+        s.status = "Offline. Enter your username and password."
+        s.detail = ""
+        return
+    }
+    let r = wifey.portal.login(s.username, pass, s.portal, s.probe)
+    if r.ok {
+        let saved_portal = if r.portal_url.len() > 0 { r.portal_url.clone() } else { s.portal.clone() }
+        s.portal = saved_portal.clone()
+        s.saved_password = pass.clone()
+        s.password = ""
+        wifey.save_config(wifey.Config {
+            username: s.username.clone()
+            password: pass
+            portal: s.portal.clone()
+            probe: s.probe.clone()
+            auto: s.auto
+        })
+        s.status = r.message.clone()
+        s.detail = if s.portal.len() > 0 { "Portal: ${s.portal}" } else { "" }
+    } else {
+        s.status = r.message.clone()
+        s.detail = ""
+    }
+}
+
+fn connect(mut s: State) needs { http.Client, std.sys.Fs, std.sys.Env } {
+    let pass = effective_password(s)
+    if s.username.len() == 0 || pass.len() == 0 {
+        s.status = "Enter your username and password."
+        s.detail = ""
+        return
+    }
+    let r = wifey.portal.login(s.username, pass, s.portal, s.probe)
+    if r.ok {
+        let saved_portal = if r.portal_url.len() > 0 { r.portal_url.clone() } else { s.portal.clone() }
+        s.portal = saved_portal.clone()
+        s.saved_password = pass.clone()
+        s.password = ""
+        wifey.save_config(wifey.Config {
+            username: s.username.clone()
+            password: pass
+            portal: s.portal.clone()
+            probe: s.probe.clone()
+            auto: s.auto
+        })
+        s.status = r.message.clone()
+        s.detail = if s.portal.len() > 0 { "Portal: ${s.portal}" } else { "" }
+    } else {
+        s.status = r.message.clone()
+        s.detail = ""
+    }
+}
+
+fn logout(mut s: State) needs { http.Client } {
+    let r = wifey.portal.logout(s.portal)
+    s.status = r.message.clone()
+    s.detail = ""
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
+        v.text("title", "Wifey", ui.StyleId.none())
+        v.text("subtitle", "IIIT Kottayam Wi-Fi", ui.StyleId.none())
+        v.field("username", "Username", s.username, ui.FieldSpec {}, { move x => Msg.UserChanged(move x) })
+        v.field("password", "Password (blank uses saved)", s.password, ui.FieldSpec {}, { move x => Msg.PassChanged(move x) })
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "connect", "Connect", ui.kit.ButtonStyle { kind: .Primary }, .Dark, Msg.Connect)
+            ui.kit.button(mut v, "logout", "Log out", ui.kit.ButtonStyle {}, .Dark, Msg.Logout)
+        }
+        ui.kit.switch(mut v, "auto", "Auto-login", s.auto, Msg.ToggleAuto, .Dark)
+        v.text("status", s.status, ui.StyleId.none())
+        if s.detail.len() > 0 { v.text("detail", s.detail, ui.StyleId.none()) }
+        v.text("hint", "Auto-login checks every minute.", ui.StyleId.none())
+        v.text("cfg", "Settings: ~/.config/wifey/config.txt", ui.StyleId.none())
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { http.Client, std.sys.Fs, std.sys.Env } {
+    match move msg {
+        .UserChanged(v) => { s.username = move v }
+        .PassChanged(v) => { s.password = move v }
+        .Connect => connect(mut s)
+        .Logout => logout(mut s)
+        .ToggleAuto => {
+            s.auto = !s.auto
+            save_state(s)
+            if s.auto {
+                auto_check(mut s)
+                if !s.tick_scheduled {
+                    s.tick_scheduled = true
+                    cmds.after(std.time.millis(AUTO_INTERVAL_MS), Msg.AutoTick)
+                }
+            }
+        }
+        .Init => {
+            if s.auto {
+                auto_check(mut s)
+                s.tick_scheduled = true
+                cmds.after(std.time.millis(AUTO_INTERVAL_MS), Msg.AutoTick)
+            }
+        }
+        .AutoTick => {
+            s.tick_scheduled = false
+            if s.auto {
+                auto_check(mut s)
+                s.tick_scheduled = true
+                cmds.after(std.time.millis(AUTO_INTERVAL_MS), Msg.AutoTick)
+            }
+        }
+    }
+}
+
+fn run_app<S: std.Storable, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S,
+    draw: |S, mut ui.View<Msg>| -> (),
+    on: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
+    start: Msg) -> u8 from {} needs { ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let s = move state
+    let opened = false
+    let clean = true
+    let started = false
+    defer { if !clean { r.abort_turn() } }
+    while !r.should_exit() {
+        clean = false
+        r.sh.clear()
+        r.sh.window(ui.app.MAIN, title, w, h)
+        r.reconcile_windows()
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
+            opened = true
+        }
+        if !started {
+            let _ = r.send(mut s, ui.app.MAIN, start.clone(), on)
+            started = true
+        }
+        let pump = r.begin_pre_shell()
+        loop {
+            match move pump {
+                .Done => {
+                    if r.is_post_route() { break }
+                    if r.check_quit_after_step() { clean = true; return 0u8 }
+                    let qp = r.maybe_queue_quit()
+                    if !(qp is .Done) {
+                        pump = move qp
+                        continue
+                    }
+                    r.reconcile_wakes()
+                    r.begin_post_route()
+                    pump = r.poll_and_begin_route()
+                }
+                .Draw { slot } => {
+                    let leased = r.take_slot(slot)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(slot, move lw)
+                        draw(s, mut lw.session.scene.draft)
+                    }
+                    pump = r.after_draw()
+                }
+                .On { slot, msg } => {
+                    let sink = r.begin_on_any(slot)
+                    on(mut s, move msg, mut sink)
+                    pump = r.end_on_any(slot, move sink)
+                }
+                .ShellChange { .. } => {
+                    pump = .Done
+                }
+            }
+        }
+        clean = true
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), ui.WindowHost } {
+        let cfg = wifey.load_config()
+        let (status, detail) = initial_status(cfg.portal, cfg.probe)
+        let initial = State {
+            username: cfg.username.clone()
+            saved_password: cfg.password.clone()
+            portal: cfg.portal.clone()
+            probe: cfg.probe.clone()
+            auto: cfg.auto
+            status: status
+            detail: detail
+        }
+        run_app("Wifey", 420.0, 380.0, initial, draw, |mut s, move msg, mut cmds| { on(mut s, move msg, mut cmds) }, Msg.Init)
+    }
+}
