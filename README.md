@@ -4,8 +4,9 @@ Automatic login for the IIIT Kottayam Wi-Fi captive portal, written in
 [Blood](https://github.com/anomalyco/blood).
 
 The engine, the `wifey` command-line app, and a small native desktop app live
-in `blood/`. A small local mock portal in `packages/mock-portal` (Bun) is used
-for tests and demos.
+in `blood/`. The desktop app also has a macOS menu bar shell in `menubar/`. A
+small local mock portal in `packages/mock-portal` (Bun) is used for tests and
+demos.
 
 ## How it works
 
@@ -43,6 +44,8 @@ cd blood
 blood test
 blood build wifey.main -o ./dist/wifey
 blood build wifey.gui.main -o ./dist/wifey-gui
+cd ../menubar
+./build.sh
 ```
 
 Blood is early pre-alpha: APIs and syntax change between releases. This
@@ -66,12 +69,18 @@ Flags: `--user`, `--password`, `--portal <URL>`, `--probe <URL>`,
 ## Desktop app
 
 ```sh
-./blood/dist/wifey-gui
+./blood/dist/wifey-menubar
 ```
 
-The window has Username and Password fields, **Connect**, **Log out**, a status
-line, and an **Auto-login** switch. It uses the same portal engine and the same
-config file as the CLI.
+The app puts a Wi-Fi icon in the macOS menu bar next to the system icons. It
+has no Dock icon and no window on screen. Click the icon to open a compact
+panel; the panel closes when you click outside it. The icon is plain Wi-Fi
+when online and slashed Wi-Fi when offline or when a portal needs a login.
+Every action runs the Blood `wifey` engine binary in the same folder and uses
+the same config file as the CLI.
+
+The panel has Username and Password fields, **Connect**, **Log out**, a status
+card, and an **Auto-login** switch.
 
 - **Connect** logs in with the given details and saves them on success.
 - **Log out** ends the portal session.
@@ -79,8 +88,21 @@ config file as the CLI.
   app checks the network every minute and logs in again when the portal comes
   back.
 - A blank Password field uses the saved password. The saved password is not
-  shown on screen. Blood has no masked text field yet, so a password you type
-  is visible in the field until Connect clears it.
+  shown on screen. A password you type is hidden.
+- **Quit** at the bottom of the panel closes the menu bar app.
+
+The menu bar shell is written in Swift/AppKit because Blood's `ui` package has
+no menu bar icon API. The portal engine and all login, status, logout, and
+auto-login logic stay in Blood.
+
+### Blood window app
+
+```sh
+./blood/dist/wifey-gui
+```
+
+This alternative window app opens as a small floating Wi-Fi icon. Click the
+icon to open the 340 x 480 panel, and use the minus button to fold it back.
 
 ## Try it without campus Wi-Fi
 

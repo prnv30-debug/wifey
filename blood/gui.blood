@@ -1,6 +1,9 @@
 namespace wifey.gui
 
 const AUTO_INTERVAL_MS: i64 = 60000
+const MINI_PT: f32 = 64.0
+const PANEL_W: f32 = 340.0
+const PANEL_H: f32 = 480.0
 
 @derive(Eq) pub enum Msg {
     UserChanged(str)
@@ -10,6 +13,8 @@ const AUTO_INTERVAL_MS: i64 = 60000
     ToggleAuto
     Init
     AutoTick
+    Expand
+    Collapse
 }
 
 pub struct State {
@@ -22,10 +27,40 @@ pub struct State {
     status: str = ""
     detail: str = ""
     tick_scheduled: bool = false
+    collapsed: bool = true
 }
 
 fn effective_password(s: State) -> str {
     if s.password.len() > 0 { s.password.clone() } else { s.saved_password.clone() }
+}
+
+// Mask every byte so the field never shows the typed password.
+pub fn mask_password(p: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < p.len() {
+        out.push_byte('*')
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+// Rebuild the real password after an edit to its masked field value.
+pub fn update_password(old: str, next: str) -> str {
+    let masked = mask_password(old)
+    let limit = if masked.len() < next.len() { masked.len() } else { next.len() }
+    let p: u64 = 0
+    while p < limit && masked.byte(p) == next.byte(p) { p += 1 }
+    let q: u64 = 0
+    while q < masked.len() - p && q < next.len() - p && masked.byte(masked.len() - 1 - q) == next.byte(next.len() - 1 - q) { q += 1 }
+    let inserted = next[p..next.len() - q]
+    let head = if p > 0 { old[0..p] } else { "" }
+    let tail = if q > 0 { old[old.len() - q..] } else { "" }
+    "${head}${inserted}${tail}"
+}
+
+fn panel_size(collapsed: bool) -> (f32, f32) {
+    if collapsed { (MINI_PT, MINI_PT) } else { (PANEL_W, PANEL_H) }
 }
 
 fn save_state(s: State) needs { std.sys.Fs, std.sys.Env } {
@@ -117,30 +152,195 @@ fn logout(mut s: State) needs { http.Client } {
     s.detail = ""
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
-    v.col("root", ui.Box { h: .Fill, gap: 10.0, style: root }) { mut v =>
-        v.text("title", "Wifey", ui.StyleId.none())
-        v.text("subtitle", "IIIT Kottayam Wi-Fi", ui.StyleId.none())
-        v.field("username", "Username", s.username, ui.FieldSpec {}, { move x => Msg.UserChanged(move x) })
-        v.field("password", "Password (blank uses saved)", s.password, ui.FieldSpec {}, { move x => Msg.PassChanged(move x) })
-        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            ui.kit.button(mut v, "connect", "Connect", ui.kit.ButtonStyle { kind: .Primary }, .Dark, Msg.Connect)
-            ui.kit.button(mut v, "logout", "Log out", ui.kit.ButtonStyle {}, .Dark, Msg.Logout)
+fn status_tone(s: State) -> (ui.Color, ui.kit.BadgeTone, str) {
+    let green = ui.Color.from_rgb(0x34d399u32, 1.0)
+    let amber = ui.Color.from_rgb(0xfbbf24u32, 1.0)
+    let red = ui.Color.from_rgb(0xf87171u32, 1.0)
+    let st = std.text.ascii_lower_str(s.status)
+    if st.starts_with("online") || st.starts_with("connected") || st.starts_with("already online") {
+        (green, ui.kit.BadgeTone.Ok, "ONLINE")
+    } else if st.starts_with("captive portal") {
+        (amber, ui.kit.BadgeTone.Warn, "PORTAL")
+    } else if st.starts_with("offline") {
+        (amber, ui.kit.BadgeTone.Warn, "OFFLINE")
+    } else if st.starts_with("login sent") {
+        (amber, ui.kit.BadgeTone.Warn, "WAITING")
+    } else if st.len() == 0 {
+        (amber, ui.kit.BadgeTone.Neutral, "IDLE")
+    } else {
+        (red, ui.kit.BadgeTone.Danger, "ACTION")
+    }
+}
+
+// Small always-on-top tile: one tap opens the panel.
+fn draw_mini(s: State, mut v: ui.View<Msg>) {
+    let bg = ui.Color.from_rgb(0x0f1319u32, 1.0)
+    let accent = ui.Color.from_rgb(0xef4444u32, 1.0)
+    let on_accent = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let (tone_color, _, _) = status_tone(s)
+
+    let root = v.style(ui.Style {
+        bg: .Some(bg)
+        border: .Some(tone_color.with_alpha(0.65))
+        border_w: 1.5
+        radius: 16.0
+        pad: ui.Insets.all(7.0)
+    })
+    v.col("mini", ui.Box { w: .Fill, h: .Fill, style: root, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(.Expand)
+        let brand = v.style(ui.Style {
+            bg: .Some(accent)
+            radius: 11.0
+            shadow_blur: 10.0
+            shadow_dy: 2.0
+            shadow_alpha: 0.3
+        })
+        v.row("mini_brand", ui.Box { w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, align: .Center, justify: .Center, style: brand }) { mut v =>
+            v.system_symbol("mini_icon", "wifi", 24.0, 21.0, 3u8, ui.IconTint.Color { color: on_accent })
+            v.decorative()
         }
-        ui.kit.switch(mut v, "auto", "Auto-login", s.auto, Msg.ToggleAuto, .Dark)
-        v.text("status", s.status, ui.StyleId.none())
-        if s.detail.len() > 0 { v.text("detail", s.detail, ui.StyleId.none()) }
-        v.text("hint", "Auto-login checks every minute.", ui.StyleId.none())
-        v.text("cfg", "Settings: ~/.config/wifey/config.txt", ui.StyleId.none())
+    }
+}
+
+// Fixed 340 x 480 compact panel.
+fn draw_panel(s: State, mut v: ui.View<Msg>) {
+    let bg = ui.Color.from_rgb(0x0a0c10u32, 1.0)
+    let surface = ui.Color.from_rgb(0x14181fu32, 1.0)
+    let raised = ui.Color.from_rgb(0x1b212bu32, 1.0)
+    let border = ui.Color.from_rgb(0x262f3du32, 1.0)
+    let text = ui.Color.from_rgb(0xf1f5f9u32, 1.0)
+    let muted = ui.Color.from_rgb(0x94a3b8u32, 1.0)
+    let subtle = ui.Color.from_rgb(0x64748bu32, 1.0)
+    let accent = ui.Color.from_rgb(0xef4444u32, 1.0)
+    let on_accent = ui.Color.from_rgb(0xffffffu32, 1.0)
+
+    let root = v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(16.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 12.0, style: root }) { mut v =>
+        // Header: brand mark, name, auto badge, minimize-to-icon control
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            let brand_st = v.style(ui.Style {
+                bg: .Some(accent)
+                radius: 10.0
+                shadow_blur: 12.0
+                shadow_dy: 3.0
+                shadow_alpha: 0.28
+            })
+            v.row("brand", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: brand_st }) { mut v =>
+                v.system_symbol("icon", "wifi", 20.0, 17.0, 3u8, ui.IconTint.Color { color: on_accent })
+                v.decorative()
+            }
+            v.col("titles", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                let title_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(text) })
+                v.text("title", "Wifey", title_st)
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(muted) })
+                v.text("subtitle", "IIIT Kottayam Wi-Fi", sub_st)
+            }
+            if s.auto {
+                ui.kit.badge(mut v, "auto_badge", "AUTO", .Accent, .Dark)
+            }
+            ui.kit.icon_button(mut v, "collapse", "Minimize", "minus", .Sm, .Ghost, .Dark, Msg.Collapse)
+        }
+
+        // Status card
+        let (tone_color, tone, chip) = status_tone(s)
+        let card_st = v.style(ui.Style {
+            bg: .Some(surface)
+            border: .Some(border)
+            border_w: 1.0
+            radius: 12.0
+            pad: ui.Insets.all(12.0)
+        })
+        v.col("status_card", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+            v.row("status_top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                let dot_st = v.style(ui.Style { bg: .Some(tone_color), corners: .Circle })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: dot_st })
+                v.col("status_text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    let st_st = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(text) })
+                    v.text("status", s.status, st_st)
+                    let cap_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(muted) })
+                    v.text("caption", if s.auto { "Auto-login is on." } else { "Auto-login is off." }, cap_st)
+                }
+                ui.kit.badge(mut v, "badge", chip, tone, .Dark)
+            }
+            if s.detail.len() > 0 {
+                let detail_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(muted) })
+                v.text("detail", s.detail, detail_st)
+            }
+        }
+
+        // Account card
+        let account_st = v.style(ui.Style {
+            bg: .Some(surface)
+            border: .Some(border)
+            border_w: 1.0
+            radius: 12.0
+            pad: ui.Insets.all(12.0)
+        })
+        v.col("account", ui.Box { gap: 9.0, style: account_st }) { mut v =>
+            let section_st = v.style(ui.Style { font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD), color: .Some(subtle) })
+            v.text("section", "CAMPUS ACCOUNT", section_st)
+            let lbl_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(muted) })
+            let field_st = v.style(ui.Style {
+                bg: .Some(bg)
+                hover_bg: .Some(raised)
+                border: .Some(border)
+                border_w: 1.0
+                radius: 8.0
+                pad: ui.Insets.xy(10.0, 6.0)
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+            })
+            v.col("user_group", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("user_label", "Username", lbl_st)
+                v.field("username", "Your campus username", s.username, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field_st }, { move x => Msg.UserChanged(move x) })
+            }
+            v.col("pass_group", ui.Box { gap: 4.0 }) { mut v =>
+                v.text("pass_label", "Password", lbl_st)
+                let pass_placeholder = if s.saved_password.len() > 0 { "Saved password will be used" } else { "Your campus password" }
+                v.field("password", pass_placeholder, mask_password(s.password), ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: field_st }, { move x => Msg.PassChanged(move x) })
+                let hint = if s.saved_password.len() > 0 { "Leave blank to use the saved password." } else { "Saved on this computer only." }
+                let hint_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(subtle) })
+                v.text("pass_hint", hint, hint_st)
+            }
+        }
+
+        // Actions
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "connect", "Connect", ui.kit.ButtonStyle { kind: .Primary, size: .Md, fill: true, radius: 8.0 }, .Dark, Msg.Connect)
+            ui.kit.button(mut v, "logout", "Log out", ui.kit.ButtonStyle { kind: .Secondary, size: .Md, fill: true, radius: 8.0 }, .Dark, Msg.Logout)
+        }
+
+        // Auto-login card
+        let auto_st = v.style(ui.Style {
+            bg: .Some(surface)
+            border: .Some(border)
+            border_w: 1.0
+            radius: 12.0
+        })
+        v.col("auto_card", ui.Box { gap: 0.0, style: auto_st }) { mut v =>
+            ui.kit.switch(mut v, "auto", "Auto-login", s.auto, Msg.ToggleAuto, .Dark)
+            let auto_hint_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(subtle) })
+            v.col("auto_hint_wrap", ui.Box { pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 9.0 } }) { mut v =>
+                v.text("auto_hint", "Signs in every minute when the session drops.", auto_hint_st)
+            }
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    if s.collapsed {
+        draw_mini(s, mut v)
+    } else {
+        draw_panel(s, mut v)
     }
 }
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { http.Client, std.sys.Fs, std.sys.Env } {
     match move msg {
         .UserChanged(v) => { s.username = move v }
-        .PassChanged(v) => { s.password = move v }
+        .PassChanged(v) => {
+            let next = update_password(s.password.clone(), v)
+            s.password = move next
+        }
         .Connect => connect(mut s)
         .Logout => logout(mut s)
         .ToggleAuto => {
@@ -169,13 +369,12 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { http.Client, 
                 cmds.after(std.time.millis(AUTO_INTERVAL_MS), Msg.AutoTick)
             }
         }
+        .Expand => { s.collapsed = false }
+        .Collapse => { s.collapsed = true }
     }
 }
 
-fn run_app<S: std.Storable, Msg: std.Clone + std.Storable>(title: str, w: f32, h: f32, move state: S,
-    draw: |S, mut ui.View<Msg>| -> (),
-    on: |mut S, move Msg, mut ui.Cmds<Msg>| -> (),
-    start: Msg) -> u8 from {} needs { ui.WindowHost } {
+fn run_app(move state: State, start: Msg, preview: bool) -> u8 from {} needs { ui.WindowHost, std.sys.Fs, std.sys.Env, http.Client } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let s = move state
@@ -186,7 +385,13 @@ fn run_app<S: std.Storable, Msg: std.Clone + std.Storable>(title: str, w: f32, h
     while !r.should_exit() {
         clean = false
         r.sh.clear()
-        r.sh.window(ui.app.MAIN, title, w, h)
+        let (w, h) = panel_size(s.collapsed)
+        let spec = if preview {
+            ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size.new(w, h), close: .Close } }
+        } else {
+            ui.app.WindowSpec { kind: .FloatingPanel { size: ui.Size.new(w, h), close: .Hide } }
+        }
+        r.sh.window_with(ui.app.MAIN, "Wifey", spec)
         r.reconcile_windows()
         if !opened {
             if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
@@ -247,6 +452,10 @@ pub fn main() -> u8 {
             status: status
             detail: detail
         }
-        run_app("Wifey", 420.0, 380.0, initial, draw, |mut s, move msg, mut cmds| { on(mut s, move msg, mut cmds) }, Msg.Init)
+        let preview = false
+        for a in std.os.args() {
+            if a == "--headless-render" { preview = true }
+        }
+        run_app(initial, Msg.Init, preview)
     }
 }

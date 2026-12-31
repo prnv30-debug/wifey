@@ -1,0 +1,17 @@
+namespace wifey.gui
+
+test "masks every character of the password" {
+    assert mask_password("") == ""
+    assert mask_password("secret") == "******"
+    assert mask_password("a b") == "***"
+}
+
+test "rebuilds the real password from masked edits" {
+    assert update_password("", "secret") == "secret"
+    assert update_password("secret", "******") == "secret"
+    assert update_password("secret", "******x") == "secretx"
+    assert update_password("secret", "*****") == "secre"
+    assert update_password("secret", "***x***") == "secxret"
+    assert update_password("secret", "****") == "secr"
+    assert update_password("secret", "****x") == "secrx"
+}
