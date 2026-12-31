@@ -8,6 +8,31 @@ in `blood/`. The desktop app also has a macOS menu bar shell in `menubar/`. A
 small local mock portal in `packages/mock-portal` (Bun) is used for tests and
 demos.
 
+## Install (macOS, Apple Silicon)
+
+Open Terminal and run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/prnv30-debug/wifey/main/install.sh | sh
+```
+
+The script downloads the latest release, installs `Wifey.app` in `/Applications`
+(or `~/Applications` when needed), and opens it. A Wi-Fi icon appears in the
+menu bar next to the system icons. Click it, enter your campus username and
+password, and turn on Auto-login.
+
+- No Dock icon and no window stay on screen. The panel closes when you click
+  outside it.
+- You can also download `Wifey.zip` from the
+  [latest release](https://github.com/prnv30-debug/wifey/releases/latest) and
+  drag `Wifey.app` to Applications. The app is ad-hoc signed, not notarized by
+  Apple. If macOS warns on first open, right-click the app and choose **Open**.
+  The installer removes that warning for you.
+- Settings and the saved password live in `~/.config/wifey/config.txt` with
+  owner-only permissions. The password is never shown on screen.
+- To uninstall, use **Quit** in the menu bar panel and move `Wifey.app` to the
+  Trash.
+
 ## How it works
 
 Wifey reads the portal's own login page. It does not hardcode any portal form
@@ -50,6 +75,12 @@ cd ../menubar
 
 Blood is early pre-alpha: APIs and syntax change between releases. This
 project pins `0.0.28` in `package.lock` and uses plain HTTP only.
+
+To build the release zip (`dist/Wifey.app` and `dist/Wifey.zip`):
+
+```sh
+sh packaging/package.sh
+```
 
 ## CLI
 
