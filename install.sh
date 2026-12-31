@@ -33,7 +33,7 @@ fi
 mkdir -p "$DEST_DIR"
 # Stop older running copies so the new one starts clean.
 pkill -f "Wifey.app/Contents/MacOS/wifey-menubar" 2>/dev/null || true
-pkill -f "blood/dist/wifey-menubar" 2>/dev/null || true
+pkill -f "dist/wifey-menubar" 2>/dev/null || true
 rm -rf "$DEST_DIR/Wifey.app"
 cp -R "$TMP/unpack/Wifey.app" "$DEST_DIR/Wifey.app"
 xattr -dr com.apple.quarantine "$DEST_DIR/Wifey.app" 2>/dev/null || true
