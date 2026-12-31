@@ -1,0 +1,108 @@
+namespace wifey
+
+test "renders and parses version 2 config values safely" {
+    let cfg = Config {
+        username: "roll no"
+        password: "p%20\nline=2"
+        portal: "http://captive.test/login?a=1&b=2#frag"
+        probe: "http://probe.test/generate_204"
+        auto: true
+    }
+    let text = render_config(cfg)
+    assert text.starts_with("version=2\n")
+    assert text.contains("username=roll%20no\n")
+    assert text.contains("password=p%2520%0Aline=2\n")
+    assert text.contains("portal=http://captive.test/login?a=1&b=2%23frag\n")
+    let loaded = parse_config(text)
+    assert loaded.username == "roll no"
+    assert loaded.password == "p%20\nline=2"
+    assert loaded.portal == "http://captive.test/login?a=1&b=2#frag"
+    assert loaded.probe == "http://probe.test/generate_204"
+    assert loaded.auto
+    assert escape_value("a b&c") == "a%20b&c"
+    assert unescape_value("a%20b%25c") == "a b%c"
+    assert unescape_value("bad%2") == "bad%2"
+    assert unescape_value("bad%zz") == "bad%zz"
+}
+
+test "keeps legacy config values unescaped" {
+    let legacy = "username=student01\npassword=p%20w=1\nauto=on\nportal=http://10.0.0.1/login\n"
+    let cfg = parse_config(legacy)
+    assert cfg.username == "student01"
+    assert cfg.password == "p%20w=1"
+    assert cfg.auto
+    assert cfg.portal == "http://10.0.0.1/login"
+    let reordered = "password=a%20b\nversion=2\n"
+    assert parse_config(reordered).password == "a b"
+    let plain = "password=a%20b\n"
+    assert parse_config(plain).password == "a%20b"
+    assert !parse_config("version=2\nauto=0\n").auto
+    assert parse_config("version=2\nauto=true\n").auto
+}
+
+test "saves and loads config through MemFs" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/home/tester")
+        let cfg = Config {
+            username: "alice"
+            password: "s3cret%\nline=2"
+            portal: "http://portal.test/login"
+            probe: "http://probe.test/"
+            auto: true
+        }
+        let err = save_config(cfg)
+        assert err == ""
+        assert config_path() == "/home/tester/.config/wifey/config.txt"
+        assert std.sys.Fs.exists(config_path()) ?? false
+        let raw = std.sys.Fs.read_text(config_path()) ?? ""
+        assert raw.starts_with("version=2\n")
+        assert raw.contains("password=s3cret%25%0Aline=2\n")
+        let loaded = load_config()
+        assert loaded.username == "alice"
+        assert loaded.password == "s3cret%\nline=2"
+        assert loaded.portal == "http://portal.test/login"
+        assert loaded.probe == "http://probe.test/"
+        assert loaded.auto
+    }
+}
+
+test "parses boolean and value flags strictly" {
+    let f = parse_args(["login", "--user", "alice", "--password-stdin", "--no-save", "--allow-cross-origin"].to_vec())
+    assert f.command == "login"
+    assert f.parse_error == ""
+    assert f.extra.len() == 0
+    assert flag_on(f, "no-save")
+    assert flag_on(f, "allow-cross-origin")
+    assert has_flag(f, "password-stdin")
+    assert validate_flag_set(f, "login") == ""
+    assert parse_args(["login", "--user"]).parse_error.len() > 0
+    let g = validate_flag_set(parse_args(["login", "--bogus"].to_vec()), "login")
+    assert g == "Unknown option for login: --bogus"
+}
+
+test "rejects conflicting, duplicate, and misplaced flags" {
+    let both = parse_args(["login", "--user", "alice", "--password", "x", "--password-stdin"].to_vec())
+    assert validate_flag_set(both, "login") == "Use either --password or --password-stdin, not both."
+    let dup = parse_args(["login", "--user", "alice", "--user", "bob"].to_vec())
+    assert validate_flag_set(dup, "login") == "Option --user was given more than once."
+    let extra = parse_args(["login", "surprise"].to_vec())
+    assert validate_flag_set(extra, "login") == "Unexpected argument: surprise"
+    let bad_bool = parse_args(["config", "--clear=maybe"].to_vec())
+    assert validate_flag_set(bad_bool, "config") == "Option --clear expects 1 or 0."
+    let mixed_clear = parse_args(["config", "--clear", "--user", "alice"].to_vec())
+    assert validate_flag_set(mixed_clear, "config") == "Use --clear on its own."
+    let clear = parse_args(["config", "--clear"].to_vec())
+    assert validate_flag_set(clear, "config") == ""
+    let off = parse_args(["login", "--user", "alice", "--password", "x", "--password-stdin=0"].to_vec())
+    assert validate_flag_set(off, "login") == ""
+    let clear_off = parse_args(["config", "--clear=0", "--user", "alice"].to_vec())
+    assert validate_flag_set(clear_off, "config") == ""
+    let auto_ok = parse_args(["config", "--auto"].to_vec())
+    assert validate_flag_set(auto_ok, "config") == ""
+    let auto_conflict = parse_args(["config", "--auto", "--no-auto"].to_vec())
+    assert validate_flag_set(auto_conflict, "config") == "Use either --auto or --no-auto, not both."
+    let auto_wrong_cmd = parse_args(["login", "--auto"].to_vec())
+    assert validate_flag_set(auto_wrong_cmd, "login") == "Unknown option for login: --auto"
+    let clear_auto = parse_args(["config", "--clear", "--auto"].to_vec())
+    assert validate_flag_set(clear_auto, "config") == "Use --clear on its own."
+}

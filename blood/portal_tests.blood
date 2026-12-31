@@ -21,7 +21,7 @@ test "returns none when there is no password field" {
 }
 
 test "reads a GET login form" {
-    let html = "<form method=\"GET\" action=\"/login\"><input name=\"username\"><input type=\"password\" name=\"password\"></form>"
+    let html = "<form method=\" GET \" action=\"/login\"><input name=\"username\"><input type=\"password\" name=\"password\"></form>"
     match find_login_form(html) {
         .Some(form) => {
             assert form.method == "GET"
@@ -56,4 +56,94 @@ test "encodes form values" {
     assert form_encode("student01") == "student01"
     assert form_encode("a b") == "a%20b"
     assert form_encode("p@ss&word=1") == "p%40ss%26word%3D1"
+}
+
+test "accepts only safe plain HTTP URLs" {
+    assert is_safe_http_url("http://captive.test:8080/login?x=1")
+    assert is_safe_http_url("http://10.0.0.1/")
+    assert !is_safe_http_url("https://captive.test/login")
+    assert !is_safe_http_url("http://user:pass@captive.test/login")
+    assert !is_safe_http_url("http://user@captive.test/login")
+    assert !is_safe_http_url("ftp://captive.test/login")
+    assert !is_safe_http_url("javascript:alert(1)")
+    assert !is_safe_http_url("http://captive.test/a b")
+    assert !is_safe_http_url("http://captive.test/\n")
+    assert !is_safe_http_url("http://")
+    assert !is_safe_http_url("")
+}
+
+test "compares effective origins" {
+    assert same_origin("http://captive.test/a", "http://captive.test/b")
+    assert same_origin("http://captive.test/a", "http://captive.test:80/b")
+    assert !same_origin("http://captive.test/a", "http://captive.test:8080/b")
+    assert !same_origin("http://captive.test/a", "http://other.test/a")
+    assert !same_origin("http://captive.test/a", "https://captive.test/a")
+    assert !same_origin("not a url", "http://captive.test/a")
+}
+
+test "resolves URLs safely and strips fragments" {
+    assert resolve_url("http://10.0.0.1:8000/portal/page", "logout") == "http://10.0.0.1:8000/portal/logout"
+    assert resolve_url("http://10.0.0.1:8000/portal", "//other.test/x") == "http://other.test/x"
+    assert resolve_url("http://10.0.0.1:8000/portal", "/logout#frag") == "http://10.0.0.1:8000/logout"
+    assert resolve_url("http://10.0.0.1:8000/portal", "?next=1") == "http://10.0.0.1:8000/portal?next=1"
+    assert resolve_url("http://10.0.0.1:8000/portal", "") == "http://10.0.0.1:8000/portal"
+}
+
+test "ignores fake forms in comments and scripts" {
+    let html = "<!-- <form method=\"post\"><input type=\"password\" name=\"fake\"></form> --><script>var s = '<form><input type=\"password\" name=\"alsofake\"></form>';</script><form method=\"post\" action=\"/real\"><input name=\"username\"><input type=\"password\" name=\"password\"></form>"
+    match find_login_form(html) {
+        .Some(form) => {
+            assert form.action == "/real"
+            assert form.password_field == "password"
+        }
+        .None => assert false
+    }
+}
+
+test "skips raw-text elements such as textarea and iframe" {
+    let html = "<textarea><form method=\"post\" action=\"/fake\"><input type=\"password\" name=\"fake\"></form></textarea><iframe><form action=\"/fake2\"><input type=\"password\" name=\"fake2\"></form></iframe><form method=\"post\" action=\"/real\"><input name=\"username\"><input type=\"password\" name=\"password\"></form>"
+    match find_login_form(html) {
+        .Some(form) => {
+            assert form.action == "/real"
+            assert form.password_field == "password"
+        }
+        .None => assert false
+    }
+}
+
+test "handles quoted angle brackets, entities, defaults, and checkboxes" {
+    let html = "<FORM action='/login'><INPUT type=text name=ident value='a&amp;b' placeholder=\"x > y\"><INPUT type=\"password\" name=\"pass\" data-q='q>r'><INPUT type=\"checkbox\" name=\"remember\" value=\"1\" checked><INPUT type=\"checkbox\" name=\"extra\" value=\"1\"></FORM>"
+    match find_login_form(html) {
+        .Some(form) => {
+            assert form.method == "POST"
+            assert form.username_field == "ident"
+            assert form.fields.len() == 4
+            assert form.fields[0].value == "a&b"
+            assert form.fields[2].checked
+            assert !form.fields[3].checked
+        }
+        .None => assert false
+    }
+}
+
+test "skips earlier forms without a password field" {
+    let html = "<form action=\"/search\"><input name=\"q\"></form><form action=\"/login\"><input type=\"email\" name=\"mail\"><input type=\"password\" name=\"pin\"></form>"
+    match find_login_form(html) {
+        .Some(form) => {
+            assert form.action == "/login"
+            assert form.username_field == "mail"
+            assert form.password_field == "pin"
+        }
+        .None => assert false
+    }
+}
+
+test "rejects unsafe and cross-origin logout links" {
+    let html = "<!-- <a href=\"/logout\">fake</a> --><a href=\"https://captive.test/logout\">tls</a><a href=\"http://other.test/logout\">other</a><a href=\"javascript:logout()\">js</a><a href=\"#logout\">hash</a><a href=\"/bye/logout?a=1&amp;b=2\">bye</a><a href=\"/logout\">Sign out</a>"
+    assert find_logout_url(html, "http://captive.test/portal") == "http://captive.test/bye/logout?a=1&b=2"
+    assert find_logout_url("<a href=\"/logout\">Sign out</a>", "http://captive.test/portal") == "http://captive.test/logout"
+    assert find_logout_url("<a href=\"/log_out\">Sign out</a>", "http://captive.test/portal") == "http://captive.test/log_out"
+    assert find_logout_url("<a href=\"https://captive.test/logout\">Sign out</a>", "http://captive.test/portal") == ""
+    assert find_logout_url("<a href=\"http://other.test/logout\">Sign out</a>", "http://captive.test/portal") == ""
+    assert find_logout_url("<p>No link</p>", "http://captive.test/portal") == ""
 }

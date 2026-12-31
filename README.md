@@ -43,12 +43,18 @@ field names or tokens.
    (`generate_204`, Apple hotspot detect, Microsoft connect test).
 2. **Find the portal** from a redirect or a login form in the probe response.
 3. **Read the form** from the portal HTML: action, method, hidden inputs,
-   username field, and password field.
-4. **Submit** every form field with your username and password.
-5. **Confirm** with the connectivity probe, then report **Connected**.
+   username field, and password field. Comments, scripts, and quoted attribute
+   values are handled safely, and entities are decoded.
+4. **Submit** every form field with your username and password using POST.
+   GET forms, HTTPS URLs, URLs with embedded credentials, and cross-origin
+   form actions are rejected by default. Pass `--allow-cross-origin` only if
+   you trust the network and the form really posts to another origin.
+5. **Confirm** with the connectivity probe before reporting **Connected**.
+   Credentials are saved only after a confirmed login.
 
 Pass `--portal <login page URL>` if automatic discovery does not work on your
-network.
+network. Wifey never saves an automatically discovered portal URL as an
+override; it keeps the portal you explicitly configured.
 
 ## Requirements
 
@@ -86,17 +92,29 @@ sh packaging/package.sh
 ## CLI
 
 ```sh
-./blood/dist/wifey login --user <username> --password <password>
+printf '%s\n' "$PASSWORD" | ./blood/dist/wifey login --user <username> --password-stdin
 ./blood/dist/wifey status
-./blood/dist/wifey watch --interval 300
+./blood/dist/wifey watch --interval 300 --user <username> --password-stdin
 ./blood/dist/wifey logout
 ./blood/dist/wifey config
+./blood/dist/wifey config --clear
 ```
 
-Flags: `--user`, `--password`, `--portal <URL>`, `--probe <URL>`,
-`--no-save`, `--interval <seconds>`, `--config` is fixed to
-`~/.config/wifey/config.txt`. Environment variables `WIFEY_USERNAME` and
-`WIFEY_PASSWORD` are also read.
+Flags: `--user`, `--password`, `--password-stdin`, `--portal <URL>`,
+`--probe <URL>`, `--allow-cross-origin`, `--no-save`, `--interval <seconds>`,
+`--auto`, `--no-auto`, and `--clear` (with `config`). Options are validated
+per command; unknown,
+duplicate, or misplaced options are errors. `--password` exposes the password
+in shell history and process listings, so prefer `--password-stdin`, the
+`WIFEY_PASSWORD` environment variable, or a previously saved config.
+Environment variables `WIFEY_USERNAME` and `WIFEY_PASSWORD` are also read.
+
+The config file is fixed at `~/.config/wifey/config.txt`. It is written
+atomically with mode `0600`; Wifey warns if the file is accessible to other
+users. Version 2 config values are percent-escaped so passwords can contain
+newlines, `%`, `#`, spaces, and `=`; legacy unescaped config files still load.
+`watch` retries failed logins with exponential backoff up to the larger of the
+interval and one hour.
 
 ## Desktop app
 
@@ -114,8 +132,10 @@ the same config file as the CLI.
 The panel has Username and Password fields, **Connect**, **Log out**, a status
 card, and an **Auto-login** switch.
 
-- **Connect** logs in with the given details and saves them on success.
-- **Log out** ends the portal session.
+- **Connect** logs in with the given details and saves them on success. If you
+  are already online, it reports that and does not overwrite saved credentials.
+- **Log out** ends the portal session. When no portal URL is known, it tries
+  to discover one while offline; pass `--portal` if you are already online.
 - **Auto-login** saves the switch state in the config file. While it is on, the
   app checks the network every minute and logs in again when the portal comes
   back.
@@ -162,18 +182,34 @@ blood/                  Blood package (engine, CLI, tests)
   portal.blood          HTTP, portal discovery, HTML form parsing, login/logout
   main.blood            CLI entry and config file helpers
   gui.blood             native desktop app entry (uses pkg/ui)
-  portal_tests.blood    unit tests
+  portal_tests.blood    portal parser/URL unit tests
+  main_tests.blood      config and CLI flag unit tests
+  gui_tests.blood       password masking unit tests
   package.blood         deps (http, tls), entry
+menubar/                macOS menu bar shell (SwiftUI/AppKit) over the CLI
 packages/mock-portal/   local fake captive portal (Bun) for demos
 ```
 
 ## Security notes
 
-- Credentials are saved only when you run `login` without `--no-save`, in
-  `~/.config/wifey/config.txt`.
-- The portal and probes use plain HTTP. Wifey only contacts the probe URLs and
-  the portal page it discovers or that you pass in.
-- Blood's TLS and crypto are unaudited; this tool does not use HTTPS.
+- Credentials are saved only after a confirmed login and never when
+  `--no-save` is passed. The config file is written atomically with mode
+  `0600`; new config directories are created with mode `0700`.
+- The portal and probes use plain HTTP only. Wifey rejects HTTPS, URLs with
+  embedded credentials, and non-HTTP schemes. Blood's TLS backend is disabled
+  (`tls.Disabled`), not merely unused, so a redirect cannot silently switch to
+  unaudited TLS.
+- If you are already online, `login` reports that and does not overwrite saved
+  credentials because no login was attempted.
+- Login forms must use POST. Credentials are sent only to the same origin as
+  the portal page unless you explicitly opt in with `--allow-cross-origin`.
+  Logout links are followed only on the same origin.
+- A login is reported as connected only after the connectivity probe confirms
+  internet access; a portal error page is not treated as success. Failed
+  logins do not overwrite saved credentials.
+- Wifey only contacts the probe URLs, the portal page it discovers or that you
+  pass in, its same-origin form action, and a same-origin logout link. HTTP
+  redirects are capped and revalidated at every hop.
 - Use Wifey only with your own IIIT Kottayam account.
 
 ## License

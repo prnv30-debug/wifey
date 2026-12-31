@@ -24,7 +24,9 @@ export interface MockPortal {
 export function startMockPortal(options: MockPortalOptions = {}): MockPortal {
   const username = options.username ?? "student01";
   const password = options.password ?? "wifey-demo";
-  const token = `t${Math.random().toString(36).slice(2, 10)}`;
+  const tokenBytes = new Uint8Array(16);
+  crypto.getRandomValues(tokenBytes);
+  const token = `t${Array.from(tokenBytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
   let loggedIn = false;
   let submissions = 0;
   let logins = 0;

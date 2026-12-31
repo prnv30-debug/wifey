@@ -15,14 +15,51 @@ struct WifeyConfig {
 let homeDir = FileManager.default.homeDirectoryForCurrentUser
 let configURL = homeDir.appendingPathComponent(".config/wifey/config.txt")
 
+func hexValue(_ byte: UInt8) -> UInt8? {
+    switch byte {
+    case 48...57: return byte - 48
+    case 65...70: return byte - 55
+    case 97...102: return byte - 87
+    default: return nil
+    }
+}
+
+func percentDecode(_ value: String) -> String {
+    let bytes = Array(value.utf8)
+    var out = [UInt8]()
+    out.reserveCapacity(bytes.count)
+    var i = 0
+    while i < bytes.count {
+        if bytes[i] == 37, i + 2 < bytes.count,
+           let hi = hexValue(bytes[i + 1]), let lo = hexValue(bytes[i + 2]) {
+            out.append((hi << 4) | lo)
+            i += 3
+            continue
+        }
+        out.append(bytes[i])
+        i += 1
+    }
+    return String(bytes: out, encoding: .utf8) ?? value
+}
+
 func loadConfig() -> WifeyConfig {
     var cfg = WifeyConfig()
     guard let text = try? String(contentsOf: configURL, encoding: .utf8) else { return cfg }
-    for raw in text.split(separator: "\n") {
+    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+    var version = 1
+    for raw in lines {
         let line = raw.trimmingCharacters(in: .whitespaces)
         guard let eq = line.firstIndex(of: "=") else { continue }
-        let key = line[..<eq].trimmingCharacters(in: .whitespaces)
-        let val = line[line.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+        let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+        let val = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+        if key == "version" { version = Int(val) ?? 1 }
+    }
+    for raw in lines {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        guard let eq = line.firstIndex(of: "=") else { continue }
+        let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+        let rawVal = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+        let val = version == 2 ? percentDecode(rawVal) : rawVal
         switch key {
         case "username": cfg.username = val
         case "password": cfg.password = val
@@ -33,15 +70,6 @@ func loadConfig() -> WifeyConfig {
         }
     }
     return cfg
-}
-
-func saveConfig(_ cfg: WifeyConfig) {
-    let dir = configURL.deletingLastPathComponent()
-    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let autoText = cfg.auto ? "1" : "0"
-    let text = "username=\(cfg.username)\npassword=\(cfg.password)\nportal=\(cfg.portal)\nprobe=\(cfg.probe)\nauto=\(autoText)\n"
-    try? text.write(to: configURL, atomically: true, encoding: .utf8)
-    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
 }
 
 func engineBinary() -> String {
@@ -121,17 +149,6 @@ final class Model: ObservableObject {
         }
     }
 
-    private func saveCurrent(includePassword: Bool) {
-        let cfg = WifeyConfig(
-            username: username,
-            password: includePassword ? savedPassword : savedPassword,
-            portal: portal,
-            probe: probe,
-            auto: auto
-        )
-        saveConfig(cfg)
-    }
-
     func refresh() {
         runEngine(["status"]) { [weak self] out in
             guard let self = self else { return }
@@ -154,16 +171,16 @@ final class Model: ObservableObject {
 
     private func applyLoginOutput(_ out: String) {
         let lines = out.split(separator: "\n").map(String.init)
-        if let portalLine = lines.first(where: { $0.hasPrefix("Portal: ") }) {
-            portal = String(portalLine.dropFirst("Portal: ".count))
-        }
         if out.hasPrefix("Connected.") {
+            if let portalLine = lines.first(where: { $0.hasPrefix("Portal: ") }) {
+                portal = String(portalLine.dropFirst("Portal: ".count))
+            }
             status = "Connected."
             detail = portal.isEmpty ? "" : "Portal: \(portal)"
             setIcon("wifi")
         } else if out.hasPrefix("Already online.") {
             status = "Online."
-            detail = ""
+            detail = lines.first(where: { $0.hasPrefix("Credentials were not saved") }) ?? ""
             setIcon("wifi")
         } else if out.hasPrefix("Login sent") {
             status = out
@@ -185,15 +202,16 @@ final class Model: ObservableObject {
             return
         }
         busy = true
-        runEngine(["login", "--no-save"], env: ["WIFEY_USERNAME": user, "WIFEY_PASSWORD": pass]) { [weak self] out in
+        runEngine(["login"], env: ["WIFEY_USERNAME": user, "WIFEY_PASSWORD": pass]) { [weak self] out in
             guard let self = self else { return }
             self.busy = false
             self.applyLoginOutput(out)
-            if out.hasPrefix("Connected.") || out.hasPrefix("Already online.") {
+            if out.hasPrefix("Connected.") {
                 self.username = user
                 self.savedPassword = pass
                 self.password = ""
-                saveConfig(WifeyConfig(username: user, password: pass, portal: self.portal, probe: self.probe, auto: self.auto))
+            } else if out.hasPrefix("Already online.") {
+                self.password = ""
             }
         }
     }
@@ -212,7 +230,14 @@ final class Model: ObservableObject {
 
     func setAuto(_ on: Bool) {
         auto = on
-        saveConfig(WifeyConfig(username: username, password: savedPassword, portal: portal, probe: probe, auto: auto))
+        runEngine(["config", on ? "--auto" : "--no-auto"]) { [weak self] out in
+            guard let self = self else { return }
+            if !out.hasPrefix("Saved to ") {
+                self.status = "Could not save settings."
+                self.detail = out
+                self.setIcon("wifi.slash")
+            }
+        }
         if on { tick() }
     }
 
@@ -228,13 +253,12 @@ final class Model: ObservableObject {
             setIcon("wifi.slash")
             return
         }
-        runEngine(["login", "--no-save"], env: ["WIFEY_USERNAME": cfg.username, "WIFEY_PASSWORD": cfg.password]) { [weak self] out in
+        runEngine(["login"], env: ["WIFEY_USERNAME": cfg.username, "WIFEY_PASSWORD": cfg.password]) { [weak self] out in
             guard let self = self else { return }
             self.applyLoginOutput(out)
-            if out.hasPrefix("Connected.") || out.hasPrefix("Already online.") {
+            if out.hasPrefix("Connected.") {
                 self.savedPassword = cfg.password
                 self.password = ""
-                saveConfig(WifeyConfig(username: cfg.username, password: cfg.password, portal: self.portal, probe: self.probe, auto: self.auto))
             }
         }
     }

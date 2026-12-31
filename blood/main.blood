@@ -1,5 +1,10 @@
 namespace wifey
 
+const VERSION: str = "1.0.0"
+const CONFIG_MODE: u32 = 0o600
+const CONFIG_DIR_MODE: u32 = 0o700
+const PASSWORD_STDIN_LIMIT: u64 = 1_048_576
+
 pub struct Config {
     pub username: str,
     pub password: str,
@@ -12,6 +17,8 @@ pub struct Flags {
     pub command: str,
     pub keys: Vec<str>,
     pub values: Vec<str>,
+    pub extra: Vec<str>,
+    pub parse_error: str,
 }
 
 fn out(s: str) needs { std.sys.Stdio } {
@@ -33,34 +40,199 @@ fn find_char(s: str, ch: u8, from: u64) -> u64 {
     std.u64.MAX
 }
 
-pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
-    let path = config_path()
-    let text = std.sys.Fs.read_text(path) ?? ""
-    let cfg = Config { username: "", password: "", portal: "", probe: "", auto: false }
+pub fn hex_value(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { return b - '0' }
+    if b >= 'a' && b <= 'f' { return b - 'a' + 10u8 }
+    if b >= 'A' && b <= 'F' { return b - 'A' + 10u8 }
+    255u8
+}
+
+pub fn escape_value(value: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let buf = std.bytes.Bytes.new()
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~' || b == '/' || b == ':' || b == '@' || b == '?' || b == '&' || b == '=' || b == '+' || b == ','
+        if safe {
+            buf.push_byte(b)
+        } else {
+            buf.push_byte('%')
+            buf.push_byte(hex.byte((b >> 4).to_u64()))
+            buf.push_byte(hex.byte((b & 15u8).to_u64()))
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+pub fn unescape_value(raw: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    let n = raw.len()
+    let i: u64 = 0
+    while i < n {
+        if raw.byte(i) == '%' && i + 2 < n {
+            let hi = hex_value(raw.byte(i + 1))
+            let lo = hex_value(raw.byte(i + 2))
+            if hi != 255u8 && lo != 255u8 {
+                buf.push_byte((hi << 4) | lo)
+                i += 3
+                continue
+            }
+        }
+        buf.push_byte(raw.byte(i))
+        i += 1
+    }
+    buf.to_str() ?? raw.clone()
+}
+
+pub fn parse_config(text: str) -> Config {
+    let version: u64 = 1
     for line in text.lines() {
         let l = line.trim()
+        if l.len() == 0 || l.starts_with("#") { continue }
         let eq = find_char(l, '=', 0)
         if eq == std.u64.MAX { continue }
         let key = l[0..eq].trim()
         let val = l[eq + 1..].trim()
-        if key == "username" { cfg.username = val.clone() } else if key == "password" { cfg.password = val.clone() } else if key == "portal" { cfg.portal = val.clone() } else if key == "probe" { cfg.probe = val.clone() } else if key == "auto" { cfg.auto = val == "1" || val == "on" || val == "true" }
+        if key == "version" { version = std.num.parse_u64(val) ?? 1 }
+    }
+    let cfg = Config { username: "", password: "", portal: "", probe: "", auto: false }
+    for line in text.lines() {
+        let l = line.trim()
+        if l.len() == 0 || l.starts_with("#") { continue }
+        let eq = find_char(l, '=', 0)
+        if eq == std.u64.MAX { continue }
+        let key = l[0..eq].trim()
+        let raw = l[eq + 1..].trim()
+        let val = if version >= 2 { unescape_value(raw) } else { raw.clone() }
+        if key == "username" {
+            cfg.username = val
+        } else if key == "password" {
+            cfg.password = val
+        } else if key == "portal" {
+            cfg.portal = val
+        } else if key == "probe" {
+            cfg.probe = val
+        } else if key == "auto" {
+            cfg.auto = val == "1" || val == "on" || val == "true"
+        }
     }
     cfg
 }
 
-pub fn save_config(cfg: Config) needs { std.sys.Fs, std.sys.Env } {
+pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
     let path = config_path()
-    let dir = std.path.parent(path) ?? "."
-    std.sys.Fs.make_dir_all(dir) ?? ()
-    let auto_text = if cfg.auto { "1" } else { "0" }
-    let text = "username=${cfg.username}\npassword=${cfg.password}\nportal=${cfg.portal}\nprobe=${cfg.probe}\nauto=${auto_text}\n"
-    std.sys.write_text(path, text) ?? ()
+    if !(std.sys.Fs.exists(path) ?? false) { return Config { username: "", password: "", portal: "", probe: "", auto: false } }
+    parse_config(std.sys.Fs.read_text(path) ?? "")
 }
 
-fn parse_args(args: Vec<str>) -> Flags {
+pub fn render_config(cfg: Config) -> str {
+    let auto_text = if cfg.auto { "1" } else { "0" }
+    "version=2\nusername=${escape_value(cfg.username)}\npassword=${escape_value(cfg.password)}\nportal=${escape_value(cfg.portal)}\nprobe=${escape_value(cfg.probe)}\nauto=${auto_text}\n"
+}
+
+pub fn config_warning() -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = config_path()
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    let st = try {
+        Option.Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => return ""
+    }
+    match st {
+        .Some(info) => {
+            if (info.mode & 0o077u16) != 0 {
+                "Warning: ${path} is accessible by other users. Run chmod 600 ${path}."
+            } else {
+                ""
+            }
+        }
+        .None => "",
+    }
+}
+
+fn ensure_dir_mode(path: str, mode: u32) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path) ?? false { return "" }
+    let created: Option<()> = try {
+        Option.Some(std.sys.Fs.create_dir_mode(path, mode)?)
+    } catch {
+        std.sys.IoError { .. } => Option.None
+    }
+    match created {
+        .Some(_) => "",
+        .None => {
+            if std.sys.Fs.exists(path) ?? false { "" } else { "Could not create the config directory." }
+        }
+    }
+}
+
+fn ensure_config_dir(dir: str) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists(dir) ?? false { return "" }
+    let parent = std.path.parent(dir) ?? "."
+    if !(std.sys.Fs.exists(parent) ?? false) {
+        let top = std.path.parent(parent) ?? "."
+        if !(std.sys.Fs.exists(top) ?? false) {
+            let made: Option<()> = try {
+                Option.Some(std.sys.Fs.make_dir_all(top)?)
+            } catch {
+                std.sys.IoError { .. } => Option.None
+            }
+            match made {
+                .Some(_) => ()
+                .None => {
+                    if !(std.sys.Fs.exists(top) ?? false) { return "Could not create the config directory." }
+                }
+            }
+        }
+        let parent_err = ensure_dir_mode(parent, CONFIG_DIR_MODE)
+        if parent_err.len() > 0 { return parent_err }
+    }
+    ensure_dir_mode(dir, CONFIG_DIR_MODE)
+}
+
+fn write_config_file(path: str, text: str) -> str needs { std.sys.Fs } {
+    let file = try {
+        std.sys.AtomicFile.create(path, CONFIG_MODE)?
+    } catch {
+        std.sys.IoError { .. } => return "Could not create the config file."
+    }
+    try {
+        std.sys.AtomicFile.write_all(file, text)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.AtomicFile.abort(move file)
+            return "Could not write the config file."
+        }
+    }
+    try {
+        std.sys.AtomicFile.commit(move file)?
+    } catch {
+        std.sys.IoError { .. } => return "Could not save the config file."
+    }
+    ""
+}
+
+pub fn save_config(cfg: Config) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = config_path()
+    let dir = std.path.parent(path) ?? "."
+    let dir_err = ensure_config_dir(dir)
+    if dir_err.len() > 0 { return dir_err }
+    write_config_file(path, render_config(cfg))
+}
+
+fn is_boolean_key(key: str) -> bool {
+    key == "help" || key == "version" || key == "no-save" || key == "allow-cross-origin" || key == "password-stdin" || key == "clear" || key == "auto" || key == "no-auto"
+}
+
+fn needs_value_key(key: str) -> bool {
+    key == "user" || key == "password" || key == "portal" || key == "probe" || key == "interval"
+}
+
+pub fn parse_args(args: Vec<str>) -> Flags {
     let command = ""
     let keys: Vec<str> = []
     let values: Vec<str> = []
+    let extra: Vec<str> = []
+    let parse_error = ""
     let i: u64 = 0
     let n = args.len()
     while i < n {
@@ -73,10 +245,19 @@ fn parse_args(args: Vec<str>) -> Flags {
                 values.push(body[eq + 1..].clone())
             } else {
                 let key = body.clone()
-                if i + 1 < n && !args[i + 1].starts_with("-") {
+                if is_boolean_key(key) {
                     keys.push(key)
-                    values.push(args[i + 1].clone())
-                    i += 1
+                    values.push("1")
+                } else if needs_value_key(key) {
+                    if i + 1 < n && !args[i + 1].starts_with("-") {
+                        keys.push(key)
+                        values.push(args[i + 1].clone())
+                        i += 1
+                    } else {
+                        keys.push(key.clone())
+                        values.push("")
+                        if parse_error.len() == 0 { parse_error = "Option --${key} requires a value." }
+                    }
                 } else {
                     keys.push(key)
                     values.push("1")
@@ -88,12 +269,16 @@ fn parse_args(args: Vec<str>) -> Flags {
         } else if a == "-v" {
             keys.push("version")
             values.push("1")
+        } else if a.starts_with("-") && a.len() > 1 {
+            if parse_error.len() == 0 { parse_error = "Unknown option: ${a}" }
         } else if command.len() == 0 {
             command = a.clone()
+        } else {
+            extra.push(a.clone())
         }
         i += 1
     }
-    Flags { command, keys, values }
+    Flags { command, keys, values, extra, parse_error }
 }
 
 fn flag(f: Flags, name: str) -> str {
@@ -102,6 +287,73 @@ fn flag(f: Flags, name: str) -> str {
         if f.keys[i] == name { return f.values[i].clone() }
         i += 1
     }
+    ""
+}
+
+pub fn has_flag(f: Flags, name: str) -> bool {
+    let i: u64 = 0
+    while i < f.keys.len() {
+        if f.keys[i] == name { return true }
+        i += 1
+    }
+    false
+}
+
+pub fn flag_on(f: Flags, name: str) -> bool {
+    let v = flag(f, name)
+    v == "1" || v == "true" || v == "on"
+}
+
+fn flag_allowed(cmd: str, key: str) -> bool {
+    if key == "help" || key == "version" { return true }
+    if cmd == "login" {
+        return key == "user" || key == "password" || key == "password-stdin" || key == "portal" || key == "probe" || key == "no-save" || key == "allow-cross-origin"
+    }
+    if cmd == "status" {
+        return key == "portal" || key == "probe"
+    }
+    if cmd == "logout" {
+        return key == "portal" || key == "probe"
+    }
+    if cmd == "watch" {
+        return key == "interval" || key == "user" || key == "password" || key == "password-stdin" || key == "portal" || key == "probe" || key == "no-save" || key == "allow-cross-origin"
+    }
+    if cmd == "config" {
+        return key == "user" || key == "password" || key == "password-stdin" || key == "portal" || key == "probe" || key == "clear" || key == "auto" || key == "no-auto"
+    }
+    false
+}
+
+pub fn validate_flag_set(flags: Flags, cmd: str) -> str {
+    let i: u64 = 0
+    while i < flags.keys.len() {
+        let key = flags.keys[i]
+        if !flag_allowed(cmd, key) { return "Unknown option for ${cmd}: --${key}" }
+        if is_boolean_key(key) {
+            let v = flags.values[i]
+            if !(v == "1" || v == "0" || v == "true" || v == "false" || v == "on" || v == "off") {
+                return "Option --${key} expects 1 or 0."
+            }
+        }
+        let j: u64 = 0
+        while j < i {
+            if flags.keys[j] == key { return "Option --${key} was given more than once." }
+            j += 1
+        }
+        i += 1
+    }
+    if has_flag(flags, "password") && flag_on(flags, "password-stdin") {
+        return "Use either --password or --password-stdin, not both."
+    }
+    if flag_on(flags, "auto") && flag_on(flags, "no-auto") {
+        return "Use either --auto or --no-auto, not both."
+    }
+    if cmd == "config" && flag_on(flags, "clear") {
+        if has_flag(flags, "user") || has_flag(flags, "password") || flag_on(flags, "password-stdin") || has_flag(flags, "portal") || has_flag(flags, "probe") || flag_on(flags, "auto") || flag_on(flags, "no-auto") {
+            return "Use --clear on its own."
+        }
+    }
+    if flags.extra.len() > 0 { return "Unexpected argument: ${flags.extra[0]}" }
     ""
 }
 
@@ -114,42 +366,154 @@ fn pick(a: str, b: Option<str>, c: str) -> str {
     c.clone()
 }
 
+fn resolve_user(flags: Flags, stored_username: str) -> str needs { std.sys.Env } {
+    if has_flag(flags, "user") { return flag(flags, "user") }
+    pick(flag(flags, "user"), std.sys.Env.var("WIFEY_USERNAME"), stored_username)
+}
+
+fn strip_newlines(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if b == '\n' || b == '\r' {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[0..end].clone()
+}
+
+fn read_password_stdin() -> (str, str) needs { std.sys.Stdio } {
+    let bytes = try {
+        Option.Some(std.sys.Stdio.read_all_bytes(PASSWORD_STDIN_LIMIT)?)
+    } catch {
+        std.sys.IoError { .. } => return ("", "Could not read the password from standard input.")
+    }
+    match bytes {
+        .Some(raw) => {
+            let text_opt: Option<str> = try {
+                Option.Some(raw.to_str()?)
+            } catch {
+                std.Malformed { .. } => Option.None
+            }
+            match text_opt {
+                .Some(text) => {
+                    let pw = strip_newlines(text)
+                    if pw.len() == 0 { ("", "No password was provided on standard input.") } else { (pw, "") }
+                }
+                .None => ("", "The password on standard input is not valid UTF-8."),
+            }
+        }
+        .None => ("", "Could not read the password from standard input."),
+    }
+}
+
+fn resolve_password(flags: Flags, stored_password: str) -> (str, str) needs { std.sys.Env, std.sys.Stdio } {
+    if flag_on(flags, "password-stdin") { return read_password_stdin() }
+    if has_flag(flags, "password") { return (flag(flags, "password"), "") }
+    match std.sys.Env.var("WIFEY_PASSWORD") {
+        .Some(v) => return (v, ""),
+        .None => ()
+    }
+    (stored_password.clone(), "")
+}
+
+fn resolve_string(flags: Flags, name: str, fallback: str) -> str {
+    if has_flag(flags, name) { return flag(flags, name) }
+    fallback.clone()
+}
+
+fn validate_url_options(portal: str, probe: str) -> str {
+    if portal.len() > 0 && !wifey.portal.is_safe_http_url(portal) {
+        return "The portal URL must be a plain http:// URL without credentials."
+    }
+    if probe.len() > 0 && !wifey.portal.is_safe_http_url(probe) {
+        return "The probe URL must be a plain http:// URL."
+    }
+    ""
+}
+
+fn validate_stored_username(username: str) -> str {
+    if username.len() == 0 { return "" }
+    let user = username.trim()
+    if user.len() == 0 { return "The username must not be blank." }
+    for i in 0..user.len() {
+        let b = user.byte(i)
+        if b <= 32u8 || b == 127u8 { return "The username must not contain spaces or control characters." }
+    }
+    ""
+}
+
 fn print_help() needs { std.sys.Stdio } {
     out("wifey - captive-portal login for the IIIT Kottayam Wi-Fi\n\n")
     out("Usage:\n")
-    out("  wifey login --user U --password P [--portal URL] [--probe URL] [--no-save]\n")
+    out("  wifey login --user U (--password P | --password-stdin) [--portal URL] [--probe URL] [--allow-cross-origin] [--no-save]\n")
     out("  wifey status [--portal URL] [--probe URL]\n")
-    out("  wifey logout [--portal URL]\n")
-    out("  wifey watch --interval SECONDS --user U --password P\n")
-    out("  wifey config [--user U] [--password P] [--portal URL] [--probe URL]\n")
+    out("  wifey logout [--portal URL] [--probe URL]\n")
+    out("  wifey watch [--interval SECONDS] --user U (--password P | --password-stdin) [--portal URL] [--probe URL] [--allow-cross-origin] [--no-save]\n")
+    out("  wifey config [--user U] [--password P | --password-stdin] [--portal URL] [--probe URL] [--auto | --no-auto]\n")
+    out("  wifey config --clear\n")
     out("  wifey version | help\n\n")
-    out("Config: ~/.config/wifey/config.txt\n")
+    out("Config: ~/.config/wifey/config.txt (mode 0600)\n")
     out("Env: WIFEY_USERNAME, WIFEY_PASSWORD\n")
+    out("Notes: plain http:// only; credentials are saved only after a confirmed login.\n")
+}
+
+fn show_config(stored: Config) needs { std.sys.Stdio, std.sys.Env } {
+    let shown_pass = if stored.password.len() > 0 { "********" } else { "" }
+    out("config: ${config_path()}\n")
+    out("username: ${stored.username}\n")
+    out("password: ${shown_pass}\n")
+    out("portal: ${stored.portal}\n")
+    out("probe: ${stored.probe}\n")
+    out("auto-login: ${if stored.auto { "on" } else { "off" }}\n")
 }
 
 fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, http.Client, std.tasks.Tasks } {
     let args = std.os.args()
     let flags = parse_args(args)
+    if flags.parse_error.len() > 0 {
+        out("${flags.parse_error}\n")
+        return 2
+    }
     let cmd = flags.command.clone()
-    if flag(flags, "help") == "1" || cmd == "help" || cmd.len() == 0 {
+    if flag_on(flags, "help") || cmd == "help" || cmd.len() == 0 {
         print_help()
         return 0
     }
-    if flag(flags, "version") == "1" || cmd == "version" {
-        out("wifey 1.0.0 (Blood)\n")
+    if flag_on(flags, "version") || cmd == "version" {
+        out("wifey ${VERSION} (Blood)\n")
         return 0
+    }
+    if !(cmd == "login" || cmd == "status" || cmd == "logout" || cmd == "watch" || cmd == "config") {
+        out("Unknown command: ${cmd}\n")
+        print_help()
+        return 2
+    }
+    let flag_err = validate_flag_set(flags, cmd)
+    if flag_err.len() > 0 {
+        out("${flag_err}\n")
+        return 2
     }
 
     let stored = load_config()
-    let portal = pick(flag(flags, "portal"), Option.None, stored.portal)
-    let probe = pick(flag(flags, "probe"), Option.None, stored.probe)
+    let warning = config_warning()
+    if warning.len() > 0 { std.sys.Stdio.eprintln(warning) }
+    let portal = resolve_string(flags, "portal", stored.portal)
+    let probe = resolve_string(flags, "probe", stored.probe)
 
     if cmd == "status" {
+        let url_err = validate_url_options(portal, probe)
+        if url_err.len() > 0 {
+            out("${url_err}\n")
+            return 2
+        }
         if wifey.portal.check_online(probe) {
             out("Online.\n")
             return 0
         }
-        let d = wifey.portal.discover(portal, probe)
+        let d = wifey.portal.discover(wifey.portal.Options { portal: portal.clone(), probe: probe.clone(), allow_cross_origin: false })
         if d.online {
             out("Online.\n")
         } else if d.found {
@@ -161,83 +525,170 @@ fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, http.Client, 
     }
 
     if cmd == "login" {
-        let user = pick(flag(flags, "user"), std.sys.Env.var("WIFEY_USERNAME"), stored.username)
-        let pass = pick(flag(flags, "password"), std.sys.Env.var("WIFEY_PASSWORD"), stored.password)
+        let user = resolve_user(flags, stored.username)
+        let url_err = validate_url_options(portal, probe)
+        if url_err.len() > 0 {
+            out("${url_err}\n")
+            return 2
+        }
+        let (pass, pass_err) = resolve_password(flags, stored.password)
+        if pass_err.len() > 0 {
+            out("${pass_err}\n")
+            return 1
+        }
         if user.len() == 0 || pass.len() == 0 {
-            out("Missing username or password. Use --user and --password, or set WIFEY_USERNAME and WIFEY_PASSWORD.\n")
+            out("Missing username or password. Use --user and --password, or --password-stdin, or set WIFEY_USERNAME and WIFEY_PASSWORD.\n")
             return 1
         }
-        let result = wifey.portal.login(user, pass, portal, probe)
-        if !result.ok {
-            out("${result.message}\n")
-            return 1
-        }
-        if flag(flags, "no-save") != "1" {
-            let saved_portal = if result.portal_url.len() > 0 { result.portal_url.clone() } else { portal.clone() }
-            save_config(Config { username: user, password: pass, portal: saved_portal, probe: probe.clone(), auto: stored.auto })
-        }
+        let result = wifey.portal.login(user, pass, wifey.portal.Options { portal: portal.clone(), probe: probe.clone(), allow_cross_origin: flag_on(flags, "allow-cross-origin") })
         out("${result.message}\n")
+        if !result.ok { return 1 }
         if result.portal_url.len() > 0 { out("Portal: ${result.portal_url}\n") }
+        if result.status != "connected" {
+            out("Credentials were not saved because no login was attempted.\n")
+            return 0
+        }
+        if !flag_on(flags, "no-save") {
+            let save_err = save_config(Config { username: user, password: pass, portal: portal, probe: probe, auto: stored.auto })
+            if save_err.len() > 0 {
+                out("${save_err}\n")
+                return 1
+            }
+        }
         return 0
     }
 
     if cmd == "logout" {
-        let result = wifey.portal.logout(portal)
+        let url_err = validate_url_options(portal, probe)
+        if url_err.len() > 0 {
+            out("${url_err}\n")
+            return 2
+        }
+        let result = wifey.portal.logout(wifey.portal.Options { portal: portal, probe: probe, allow_cross_origin: false })
         out("${result.message}\n")
         if result.ok { return 0 }
         return 1
     }
 
     if cmd == "watch" {
-        let user = pick(flag(flags, "user"), std.sys.Env.var("WIFEY_USERNAME"), stored.username)
-        let pass = pick(flag(flags, "password"), std.sys.Env.var("WIFEY_PASSWORD"), stored.password)
-        if user.len() == 0 || pass.len() == 0 {
-            out("Missing username or password. Use --user and --password, or set WIFEY_USERNAME and WIFEY_PASSWORD.\n")
-            return 1
+        let url_err = validate_url_options(portal, probe)
+        if url_err.len() > 0 {
+            out("${url_err}\n")
+            return 2
         }
         let interval_text = flag(flags, "interval")
-        let seconds: u64 = if interval_text.len() > 0 { std.num.parse_u64(interval_text) ?? 300 } else { 300 }
-        if seconds < 5 {
-            out("Interval must be at least 5 seconds.\n")
+        let seconds: u64 = if interval_text.len() > 0 {
+            std.num.parse_u64(interval_text) ?? 0
+        } else {
+            300
+        }
+        if seconds < 5 || seconds > 86400 {
+            out("Interval must be a whole number of seconds between 5 and 86400.\n")
+            return 2
+        }
+        let user = resolve_user(flags, stored.username)
+        let (pass, pass_err) = resolve_password(flags, stored.password)
+        if pass_err.len() > 0 {
+            out("${pass_err}\n")
+            return 1
+        }
+        if user.len() == 0 || pass.len() == 0 {
+            out("Missing username or password. Use --user and --password, or --password-stdin, or set WIFEY_USERNAME and WIFEY_PASSWORD.\n")
             return 1
         }
         out("Watching every ${seconds}s. Press Ctrl+C to stop.\n")
+        let max_delay: u64 = if seconds > 3600 { seconds } else { 3600 }
+        let delay = seconds
         loop {
             if seconds == 0 { break }
-            let result = wifey.portal.login(user, pass, portal, probe)
+            let result = wifey.portal.login(user, pass, wifey.portal.Options { portal: portal.clone(), probe: probe.clone(), allow_cross_origin: flag_on(flags, "allow-cross-origin") })
             out("${result.message}\n")
-            std.tasks.sleep(std.time.millis((seconds * 1000).to_i64())) ?? ()
+            if result.ok {
+                delay = seconds
+                if result.status == "connected" && !flag_on(flags, "no-save") {
+                    let save_err = save_config(Config { username: user.clone(), password: pass.clone(), portal: portal.clone(), probe: probe.clone(), auto: stored.auto })
+                    if save_err.len() > 0 { out("${save_err}\n") }
+                }
+            } else if delay >= max_delay / 2 {
+                delay = max_delay
+            } else {
+                delay = delay * 2
+            }
+            std.tasks.sleep(std.time.millis((delay * 1000).to_i64())) ?? ()
         }
+        return 0
     }
 
     if cmd == "config" {
-        let any_set = flag(flags, "user").len() > 0 || flag(flags, "password").len() > 0 || flag(flags, "portal").len() > 0 || flag(flags, "probe").len() > 0
+        let clear = flag_on(flags, "clear")
+        let any_set = has_flag(flags, "user") || has_flag(flags, "password") || flag_on(flags, "password-stdin") || has_flag(flags, "portal") || has_flag(flags, "probe") || flag_on(flags, "auto") || flag_on(flags, "no-auto")
+        if clear && any_set {
+            out("Use --clear on its own.\n")
+            return 2
+        }
+        if clear {
+            let path = config_path()
+            if !(std.sys.Fs.exists(path) ?? false) {
+                out("No configuration to clear.\n")
+                return 0
+            }
+            let removed: Option<()> = try {
+                Option.Some(std.sys.Fs.remove(path)?)
+            } catch {
+                std.sys.IoError { .. } => Option.None
+            }
+            match removed {
+                .Some(_) => {
+                    out("Configuration cleared.\n")
+                    return 0
+                }
+                .None => {
+                    out("Could not clear the configuration.\n")
+                    return 1
+                }
+            }
+        }
         if !any_set {
-            let shown_pass = if stored.password.len() > 0 { "********" } else { "" }
-            out("config: ${config_path()}\n")
-            out("username: ${stored.username}\n")
-            out("password: ${shown_pass}\n")
-            out("portal: ${stored.portal}\n")
-            out("probe: ${stored.probe}\n")
-            out("auto-login: ${if stored.auto { "on" } else { "off" }}\n")
+            show_config(stored)
             return 0
         }
-        let next_user = pick(flag(flags, "user"), Option.None, stored.username)
-        let next_pass = pick(flag(flags, "password"), Option.None, stored.password)
-        let next_portal = pick(flag(flags, "portal"), Option.None, stored.portal)
-        let next_probe = pick(flag(flags, "probe"), Option.None, stored.probe)
-        save_config(Config { username: next_user, password: next_pass, portal: next_portal, probe: next_probe, auto: stored.auto })
+        let next_user = resolve_string(flags, "user", stored.username)
+        let next_portal = resolve_string(flags, "portal", stored.portal)
+        let next_probe = resolve_string(flags, "probe", stored.probe)
+        let url_err = validate_url_options(next_portal, next_probe)
+        if url_err.len() > 0 {
+            out("${url_err}\n")
+            return 2
+        }
+        let user_err = validate_stored_username(next_user)
+        if user_err.len() > 0 {
+            out("${user_err}\n")
+            return 2
+        }
+        let (next_pass, pass_err) = if flag_on(flags, "password-stdin") || has_flag(flags, "password") {
+            resolve_password(flags, stored.password)
+        } else {
+            (stored.password.clone(), "")
+        }
+        if pass_err.len() > 0 {
+            out("${pass_err}\n")
+            return 1
+        }
+        let next_auto = if flag_on(flags, "auto") { true } else if flag_on(flags, "no-auto") { false } else { stored.auto }
+        let save_err = save_config(Config { username: next_user, password: next_pass, portal: next_portal, probe: next_probe, auto: next_auto })
+        if save_err.len() > 0 {
+            out("${save_err}\n")
+            return 1
+        }
         out("Saved to ${config_path()}\n")
         return 0
     }
 
-    out("Unknown command: ${cmd}\n")
-    print_help()
     1
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Disabled, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         run_cli()
     }
 }
