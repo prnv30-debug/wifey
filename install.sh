@@ -1,6 +1,6 @@
 #!/bin/sh
 # Download and install the latest Wifey menu bar app for macOS.
-# Usage: curl -fsSL https://raw.githubusercontent.com/prnv30-debug/wifey/main/install.sh | sh
+# Usage: curl -fsSL https://github.com/prnv30-debug/wifey/releases/latest/download/install.sh | sh
 set -eu
 
 REPO="prnv30-debug/wifey"

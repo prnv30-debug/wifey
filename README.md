@@ -13,7 +13,7 @@ demos.
 Open Terminal and run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/prnv30-debug/wifey/main/install.sh | sh
+curl -fsSL https://github.com/prnv30-debug/wifey/releases/latest/download/install.sh | sh
 ```
 
 The script downloads the latest release, installs `Wifey.app` in `/Applications`
@@ -27,7 +27,8 @@ password, and turn on Auto-login.
   [latest release](https://github.com/prnv30-debug/wifey/releases/latest) and
   drag `Wifey.app` to Applications. The app is ad-hoc signed, not notarized by
   Apple. If macOS warns on first open, right-click the app and choose **Open**.
-  The installer removes that warning for you.
+  The installer removes that warning for you. If the download link does not
+  work on your network, use the zip link above and install it by hand.
 - Settings and the saved password live in `~/.config/wifey/config.txt` with
   owner-only permissions. The password is never shown on screen.
 - To uninstall, use **Quit** in the menu bar panel and move `Wifey.app` to the
