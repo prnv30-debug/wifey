@@ -1,0 +1,240 @@
+namespace wifey
+
+pub struct Config {
+    pub username: str,
+    pub password: str,
+    pub portal: str,
+    pub probe: str,
+}
+
+pub struct Flags {
+    pub command: str,
+    pub keys: Vec<str>,
+    pub values: Vec<str>,
+}
+
+fn out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) ?? ()
+}
+
+fn config_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "${home}/.config/wifey/config.txt"
+}
+
+fn find_char(s: str, ch: u8, from: u64) -> u64 {
+    let i = from
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == ch { return i }
+        i += 1
+    }
+    std.u64.MAX
+}
+
+fn load_config() -> Config needs { std.sys.Fs, std.sys.Env } {
+    let path = config_path()
+    let text = std.sys.Fs.read_text(path) ?? ""
+    let cfg = Config { username: "", password: "", portal: "", probe: "" }
+    for line in text.lines() {
+        let l = line.trim()
+        let eq = find_char(l, '=', 0)
+        if eq == std.u64.MAX { continue }
+        let key = l[0..eq].trim()
+        let val = l[eq + 1..].trim()
+        if key == "username" { cfg.username = val.clone() } else if key == "password" { cfg.password = val.clone() } else if key == "portal" { cfg.portal = val.clone() } else if key == "probe" { cfg.probe = val.clone() }
+    }
+    cfg
+}
+
+fn save_config(cfg: Config) needs { std.sys.Fs, std.sys.Env } {
+    let path = config_path()
+    let dir = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let text = "username=${cfg.username}\npassword=${cfg.password}\nportal=${cfg.portal}\nprobe=${cfg.probe}\n"
+    std.sys.write_text(path, text) ?? ()
+}
+
+fn parse_args(args: Vec<str>) -> Flags {
+    let command = ""
+    let keys: Vec<str> = []
+    let values: Vec<str> = []
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a.starts_with("--") {
+            let body = a[2..]
+            let eq = find_char(body, '=', 0)
+            if eq != std.u64.MAX {
+                keys.push(body[0..eq].clone())
+                values.push(body[eq + 1..].clone())
+            } else {
+                let key = body.clone()
+                if i + 1 < n && !args[i + 1].starts_with("-") {
+                    keys.push(key)
+                    values.push(args[i + 1].clone())
+                    i += 1
+                } else {
+                    keys.push(key)
+                    values.push("1")
+                }
+            }
+        } else if a == "-h" {
+            keys.push("help")
+            values.push("1")
+        } else if a == "-v" {
+            keys.push("version")
+            values.push("1")
+        } else if command.len() == 0 {
+            command = a.clone()
+        }
+        i += 1
+    }
+    Flags { command, keys, values }
+}
+
+fn flag(f: Flags, name: str) -> str {
+    let i: u64 = 0
+    while i < f.keys.len() {
+        if f.keys[i] == name { return f.values[i].clone() }
+        i += 1
+    }
+    ""
+}
+
+fn pick(a: str, b: Option<str>, c: str) -> str {
+    if a.len() > 0 { return a.clone() }
+    match b {
+        .Some(v) => return v.clone(),
+        .None => ()
+    }
+    c.clone()
+}
+
+fn print_help() needs { std.sys.Stdio } {
+    out("wifey - captive-portal login for the IIIT Kottayam Wi-Fi\n\n")
+    out("Usage:\n")
+    out("  wifey login --user U --password P [--portal URL] [--probe URL] [--no-save]\n")
+    out("  wifey status [--portal URL] [--probe URL]\n")
+    out("  wifey logout [--portal URL]\n")
+    out("  wifey watch --interval SECONDS --user U --password P\n")
+    out("  wifey config [--user U] [--password P] [--portal URL] [--probe URL]\n")
+    out("  wifey version | help\n\n")
+    out("Config: ~/.config/wifey/config.txt\n")
+    out("Env: WIFEY_USERNAME, WIFEY_PASSWORD\n")
+}
+
+fn run_cli() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, http.Client, std.tasks.Tasks } {
+    let args = std.os.args()
+    let flags = parse_args(args)
+    let cmd = flags.command.clone()
+    if flag(flags, "help") == "1" || cmd == "help" || cmd.len() == 0 {
+        print_help()
+        return 0
+    }
+    if flag(flags, "version") == "1" || cmd == "version" {
+        out("wifey 1.0.0 (Blood)\n")
+        return 0
+    }
+
+    let stored = load_config()
+    let portal = pick(flag(flags, "portal"), Option.None, stored.portal)
+    let probe = pick(flag(flags, "probe"), Option.None, stored.probe)
+
+    if cmd == "status" {
+        if wifey.portal.check_online(probe) {
+            out("Online.\n")
+            return 0
+        }
+        let d = wifey.portal.discover(portal, probe)
+        if d.online {
+            out("Online.\n")
+        } else if d.found {
+            out("Captive portal: ${d.portal_url}\n")
+        } else {
+            out("Offline. No portal was found.\n")
+        }
+        return 0
+    }
+
+    if cmd == "login" {
+        let user = pick(flag(flags, "user"), std.sys.Env.var("WIFEY_USERNAME"), stored.username)
+        let pass = pick(flag(flags, "password"), std.sys.Env.var("WIFEY_PASSWORD"), stored.password)
+        if user.len() == 0 || pass.len() == 0 {
+            out("Missing username or password. Use --user and --password, or set WIFEY_USERNAME and WIFEY_PASSWORD.\n")
+            return 1
+        }
+        let result = wifey.portal.login(user, pass, portal, probe)
+        if !result.ok {
+            out("${result.message}\n")
+            return 1
+        }
+        if flag(flags, "no-save") != "1" {
+            let saved_portal = if result.portal_url.len() > 0 { result.portal_url.clone() } else { portal.clone() }
+            save_config(Config { username: user, password: pass, portal: saved_portal, probe: probe.clone() })
+        }
+        out("${result.message}\n")
+        if result.portal_url.len() > 0 { out("Portal: ${result.portal_url}\n") }
+        return 0
+    }
+
+    if cmd == "logout" {
+        let result = wifey.portal.logout(portal)
+        out("${result.message}\n")
+        if result.ok { return 0 }
+        return 1
+    }
+
+    if cmd == "watch" {
+        let user = pick(flag(flags, "user"), std.sys.Env.var("WIFEY_USERNAME"), stored.username)
+        let pass = pick(flag(flags, "password"), std.sys.Env.var("WIFEY_PASSWORD"), stored.password)
+        if user.len() == 0 || pass.len() == 0 {
+            out("Missing username or password. Use --user and --password, or set WIFEY_USERNAME and WIFEY_PASSWORD.\n")
+            return 1
+        }
+        let interval_text = flag(flags, "interval")
+        let seconds: u64 = if interval_text.len() > 0 { std.num.parse_u64(interval_text) ?? 300 } else { 300 }
+        if seconds < 5 {
+            out("Interval must be at least 5 seconds.\n")
+            return 1
+        }
+        out("Watching every ${seconds}s. Press Ctrl+C to stop.\n")
+        loop {
+            if seconds == 0 { break }
+            let result = wifey.portal.login(user, pass, portal, probe)
+            out("${result.message}\n")
+            std.tasks.sleep(std.time.millis((seconds * 1000).to_i64())) ?? ()
+        }
+    }
+
+    if cmd == "config" {
+        let any_set = flag(flags, "user").len() > 0 || flag(flags, "password").len() > 0 || flag(flags, "portal").len() > 0 || flag(flags, "probe").len() > 0
+        if !any_set {
+            let shown_pass = if stored.password.len() > 0 { "********" } else { "" }
+            out("config: ${config_path()}\n")
+            out("username: ${stored.username}\n")
+            out("password: ${shown_pass}\n")
+            out("portal: ${stored.portal}\n")
+            out("probe: ${stored.probe}\n")
+            return 0
+        }
+        let next_user = pick(flag(flags, "user"), Option.None, stored.username)
+        let next_pass = pick(flag(flags, "password"), Option.None, stored.password)
+        let next_portal = pick(flag(flags, "portal"), Option.None, stored.portal)
+        let next_probe = pick(flag(flags, "probe"), Option.None, stored.probe)
+        save_config(Config { username: next_user, password: next_pass, portal: next_portal, probe: next_probe })
+        out("Saved to ${config_path()}\n")
+        return 0
+    }
+
+    out("Unknown command: ${cmd}\n")
+    print_help()
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        run_cli()
+    }
+}

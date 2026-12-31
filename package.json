@@ -1,0 +1,12 @@
+{
+  "name": "wifey-tools",
+  "private": true,
+  "type": "module",
+  "description": "Dev helpers for Wifey: a local mock captive portal.",
+  "scripts": {
+    "mock-portal": "bun run packages/mock-portal/src/cli.ts"
+  },
+  "workspaces": [
+    "packages/*"
+  ]
+}

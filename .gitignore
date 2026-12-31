@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.build/
+build/
+*.tsbuildinfo
+.DS_Store
+*.db
+*.log

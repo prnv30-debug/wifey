@@ -1,0 +1,9 @@
+{
+  "name": "@wifey/mock-portal",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Local fake captive portal used by tests and demos.",
+  "exports": {
+    ".": "./src/server.ts"
+  }
+}

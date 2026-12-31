@@ -1,0 +1,59 @@
+namespace wifey.portal
+
+test "parses a login form with hidden fields and non-standard names" {
+    let html = "<form method=\"post\" action=\"/session\"><input type=\"hidden\" name=\"token\" value=\"abc123\"><label>Roll <input type=\"text\" name=\"rollno\"></label><label>Password <input type=\"password\" name=\"passwd\"></label><button type=\"submit\">Sign in</button></form>"
+    match find_login_form(html) {
+        .Some(form) => {
+            assert form.action == "/session"
+            assert form.method == "POST"
+            assert form.username_field == "rollno"
+            assert form.password_field == "passwd"
+            assert form.fields.len() == 3
+            assert form.fields[0].name == "token"
+            assert form.fields[0].value == "abc123"
+        }
+        .None => assert false
+    }
+}
+
+test "returns none when there is no password field" {
+    assert find_login_form("<form><input name=\"search\"></form>") is .None
+}
+
+test "reads a GET login form" {
+    let html = "<form method=\"GET\" action=\"/login\"><input name=\"username\"><input type=\"password\" name=\"password\"></form>"
+    match find_login_form(html) {
+        .Some(form) => {
+            assert form.method == "GET"
+            assert form.username_field == "username"
+        }
+        .None => assert false
+    }
+}
+
+test "resolves relative and absolute URLs" {
+    assert resolve_url("http://10.0.0.1:8000/portal", "/logout") == "http://10.0.0.1:8000/logout"
+    assert resolve_url("http://10.0.0.1:8000/portal", "http://other.test/x") == "http://other.test/x"
+    assert resolve_url("http://10.0.0.1:8000/portal", "next") == "http://10.0.0.1:8000/next"
+}
+
+test "finds a logout link" {
+    let html = "<a class=\"btn\" href=\"/logout?x=1\">Sign out</a>"
+    assert find_logout_url(html, "http://10.0.0.1:8000/portal") == "http://10.0.0.1:8000/logout?x=1"
+}
+
+test "spots failure text and validates credentials" {
+    assert looks_like_failure("<p>Login failed</p>")
+    assert looks_like_failure("<p>Incorrect password</p>")
+    assert !looks_like_failure("<h1>Connected</h1>")
+    assert validate_credentials("", "x").len() > 0
+    assert validate_credentials("student01", "").len() > 0
+    assert validate_credentials("a b", "x").len() > 0
+    assert validate_credentials("student01", "x").len() == 0
+}
+
+test "encodes form values" {
+    assert form_encode("student01") == "student01"
+    assert form_encode("a b") == "a%20b"
+    assert form_encode("p@ss&word=1") == "p%40ss%26word%3D1"
+}
